@@ -520,6 +520,7 @@ addEventListener('keydown',e=>{if(km[e.key]&&walking){keys[km[e.key]]=1;e.preven
 $('#time').oninput=sunUpdate;
 $('#bc').onclick=()=>{cars.visible=!cars.visible;$('#bc').classList.toggle('on',cars.visible)};
 $('#bn').onclick=()=>{around.visible=$('#bn').classList.toggle('on')};
+for(const b of document.querySelectorAll('.season'))b.onclick=()=>{month=+b.dataset.m;document.querySelectorAll('.season').forEach(x=>x.classList.toggle('on',x==b));sunUpdate()};
 addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();R.setSize(innerWidth,innerHeight)});
 mode('外観');window.ok=true;window.api={mode,go,ext_,planView,sunUpdate,ctl};
 const clock=new THREE.Clock(),pv=new THREE.Vector3();
