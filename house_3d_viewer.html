@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>3D間取りビューア（1F・2F・家具リスト反映）</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+      background: #e9edf2;
+    }
+    #canvas-container { width: 100%; height: 100%; touch-action: none; }
+    #ui {
+      position: fixed; top: 12px; left: 12px; right: 12px;
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      pointer-events: none; z-index: 10;
+    }
+    .panel {
+      pointer-events: auto;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(8px);
+      border-radius: 10px;
+      padding: 6px 10px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.12);
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    }
+    button {
+      appearance: none; border: 1px solid #cbd5e1; background: #fff;
+      color: #1e293b; border-radius: 6px; padding: 6px 10px;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    button.active { background: #1e293b; color: #fff; border-color: #1e293b; }
+    #info {
+      position: fixed; bottom: 12px; left: 12px; right: 12px;
+      pointer-events: none; display: flex; justify-content: space-between;
+      align-items: flex-end; gap: 8px;
+    }
+    #hint {
+      background: rgba(30, 41, 59, 0.78); color: #fff;
+      padding: 6px 10px; border-radius: 8px; font-size: 12px;
+    }
+    #selected {
+      background: rgba(255,255,255,0.92); color: #0f172a;
+      padding: 6px 10px; border-radius: 8px; font-size: 12px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+      display: none;
+    }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="ui">
+    <div class="panel">
+      <button id="btn-all" class="active">全体</button>
+      <button id="btn-1f">1Fのみ</button>
+      <button id="btn-2f">2Fのみ</button>
+      <button id="btn-walls">外壁透過</button>
+      <button id="btn-labels">ラベル表示</button>
+    </div>
+    <div class="panel">
+      <button id="cam-iso">斜め俯瞰</button>
+      <button id="cam-top">真上</button>
+      <button id="cam-south">南側</button>
+    </div>
+  </div>
+  <div id="info">
+    <div id="hint">ドラッグ: 回転 / ピンチ・ホイール: ズーム / タップ: 家具寸法</div>
+    <div id="selected"></div>
+  </div>
+  <div id="canvas-container"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// === 基本設定（1 unit = 1m） ===
+const W = 8.19;     // 東西寸法 8,190mm
+const D = 7.28;     // 南北寸法 7,280mm
+const H1 = 2.40;    // 1階天井高目安 2,400mm
+const SLAB = 0.25;  // 2階床スラブ厚目安
+const H2 = 2.40;    // 2階天井高目安
+const Y2 = H1 + SLAB;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xe9edf2);
+
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 120);
+camera.position.set(11.5, 9.5, 13.5);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.target.set(0, 1.8, 0);
+controls.maxPolarAngle = Math.PI / 2 - 0.02;
+
+// === ライティング ===
+scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.15);
+dirLight.position.set(10, 18, 12);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.set(2048, 2048);
+dirLight.shadow.camera.near = 2;
+dirLight.shadow.camera.far = 45;
+const sc = 10;
+dirLight.shadow.camera.left = -sc;
+dirLight.shadow.camera.right = sc;
+dirLight.shadow.camera.top = sc;
+dirLight.shadow.camera.bottom = -sc;
+scene.add(dirLight);
+
+// 地面・グリッド
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(50, 50),
+  new THREE.MeshStandardMaterial({ color: 0xdfe5ec, roughness: 1 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const grid = new THREE.GridHelper(24, 24, 0x94a3b8, 0xcbd5e1);
+grid.position.y = 0.005;
+scene.add(grid);
+
+// === 座標ヘルパー ===
+// 左上（北西角）を (0,0) とし、右(+X: 東)、下(+Z: 南) の図面座標系をシーン中央原点へ変換
+const toX = (x) => x - W / 2;
+const toZ = (z) => z - D / 2;
+
+const group1F = new THREE.Group();
+const group2F = new THREE.Group();
+const wallMeshes = [];
+const furnitureMeshes = [];
+const labelSprites = [];
+scene.add(group1F, group2F);
+
+function makeWall(parent, x, z, w, d, h, yBase, color = 0xf8fafc, isOuter = false) {
+  const mat = new THREE.MeshStandardMaterial({
+    color,
+    roughness: 0.9,
+    transparent: isOuter,
+    opacity: 1
+  });
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  mesh.position.set(toX(x + w / 2), yBase + h / 2, toZ(z + d / 2));
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  if (isOuter) wallMeshes.push(mesh);
+  return mesh;
+}
+
+function makeFloorZone(parent, x, z, w, d, y, color, label) {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(w, 0.04, d),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.85 })
+  );
+  mesh.position.set(toX(x + w / 2), y, toZ(z + d / 2));
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+  if (label) {
+    const sp = makeLabel(label);
+    sp.position.set(toX(x + w / 2), y + 0.35, toZ(z + d / 2));
+    parent.add(sp);
+    labelSprites.push(sp);
+  }
+}
+
+function makeLabel(text, bg = 'rgba(15,23,42,0.75)', fg = '#ffffff') {
+  const c = document.createElement('canvas');
+  const ctx = c.getContext('2d');
+  ctx.font = 'bold 28px -apple-system, sans-serif';
+  const tw = ctx.measureText(text).width;
+  c.width = tw + 28;
+  c.height = 46;
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.roundRect(0, 0, c.width, c.height, 10);
+  ctx.fill();
+  ctx.fillStyle = fg;
+  ctx.font = 'bold 26px -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, c.width / 2, c.height / 2 + 1);
+  const tex = new THREE.CanvasTexture(c);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }));
+  sp.scale.set(c.width / 110, c.height / 110, 1);
+  sp.renderOrder = 20;
+  return sp;
+}
+
+function makeFurniture(parent, name, wMm, dMm, hMm, x, z, yBase, color, note = '') {
+  const w = wMm / 1000, d = dMm / 1000, h = hMm / 1000;
+  const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.6 });
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  mesh.position.set(toX(x + w / 2), yBase + h / 2, toZ(z + d / 2));
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData = { name, spec: `${wMm} × ${dMm} × ${hMm} mm`, note };
+  parent.add(mesh);
+  furnitureMeshes.push(mesh);
+
+  const edge = new THREE.LineSegments(
+    new THREE.EdgesGeometry(mesh.geometry),
+    new THREE.LineBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.35 })
+  );
+  mesh.add(edge);
+  return mesh;
+}
+
+// ==========================================
+// 1階（1F）
+// ==========================================
+// 基礎・床
+makeFloorZone(group1F, 0, 0, W, D, 0.02, 0xe8d9c0, '');
+// 部屋ゾーン
+makeFloorZone(group1F, 0.15, 0.15, 1.85, 1.85, 0.045, 0xdbeafe, '浴室');
+makeFloorZone(group1F, 0.15, 2.00, 1.85, 2.25, 0.045, 0xe0f2fe, '脱衣・洗面');
+makeFloorZone(group1F, 0.15, 5.45, 1.85, 1.65, 0.045, 0xf1f5f9, 'トイレ');
+makeFloorZone(group1F, 2.00, 0.15, 6.00, 4.95, 0.045, 0xf5e6cc, 'LDK (17.25帖)');
+makeFloorZone(group1F, 2.00, 5.10, 3.00, 2.00, 0.045, 0xe2e8f0, '玄関ホール');
+makeFloorZone(group1F, 5.00, 5.10, 1.20, 2.00, 0.045, 0xd6d3d1, 'SC');
+makeFloorZone(group1F, 6.20, 4.20, 1.85, 2.00, 0.045, 0xfde68a, '吹抜・階段');
+// 玄関ポーチ（南側張り出し）
+makeFloorZone(group1F, 2.20, 7.28, 2.20, 1.45, 0.02, 0xcbd5e1, 'ポーチ');
+
+// 1階 外壁（t = 0.15）
+const t = 0.15;
+makeWall(group1F, 0, 0, W, t, H1, 0, 0x3b3f46, true);            // 北
+makeWall(group1F, 0, D - t, W, t, H1, 0, 0xb8b5ae, true);        // 南
+makeWall(group1F, 0, 0, t, D, H1, 0, 0x3b3f46, true);            // 西
+makeWall(group1F, W - t, 0, t, D, H1, 0, 0x3b3f46, true);        // 東
+
+// 1階 間仕切り壁（概略）
+makeWall(group1F, 2.00, 0.15, 0.12, 4.30, H1, 0, 0xf8fafc);      // 水回り/LDK
+makeWall(group1F, 0.15, 2.00, 1.85, 0.12, H1, 0, 0xf8fafc);      // 浴室/脱衣
+makeWall(group1F, 0.15, 4.25, 1.85, 0.12, H1, 0, 0xf8fafc);      // 脱衣/廊下
+makeWall(group1F, 0.15, 5.45, 1.85, 0.12, H1, 0, 0xf8fafc);      // トイレ北
+makeWall(group1F, 2.00, 5.45, 0.12, 1.65, H1, 0, 0xf8fafc);      // トイレ東
+makeWall(group1F, 4.85, 5.10, 0.12, 2.00, H1, 0, 0xf8fafc);      // 玄関/SC
+makeWall(group1F, 6.10, 5.10, 0.12, 2.00, H1, 0, 0xf8fafc);      // SC/階段
+
+// キッチンカウンター
+makeFurniture(group1F, 'キッチン本体', 2600, 900, 850, 2.55, 1.55, 0.06, 0xf8fafc, 'IH / カウンター');
+
+// 階段（概略段）
+for (let i = 0; i < 12; i++) {
+  const step = new THREE.Mesh(
+    new THREE.BoxGeometry(0.95, 0.21, 0.22),
+    new THREE.MeshStandardMaterial({ color: 0xd6bfa0 })
+  );
+  step.position.set(toX(6.95), 0.11 + i * 0.21, toZ(4.55 + i * 0.18));
+  step.castShadow = true;
+  step.receiveShadow = true;
+  group1F.add(step);
+}
+
+// 1階 家具・家電リスト（図面数値そのまま）
+makeFurniture(group1F, '① 電子レンジ', 487, 430, 365, 3.05, 0.25, 0.90, 0x475569, 'カップボード上');
+makeFurniture(group1F, '② 冷蔵庫', 650, 650, 1821, 4.55, 0.25, 0.06, 0xe2e8f0, '1Fキッチン');
+makeFurniture(group1F, '③ 食器棚', 1200, 500, 1980, 2.55, 0.22, 0.06, 0xcbd5e1, '1Fキッチン');
+makeFurniture(group1F, '④ ピアノ', 1450, 600, 1250, 6.45, 0.30, 0.06, 0x1e293b, '1F LDK');
+makeFurniture(group1F, '⑤ テレビ', 1100, 50, 640, 7.75, 2.40, 0.65, 0x0f172a, '東壁側');
+makeFurniture(group1F, '⑥ ソファー', 1420, 900, 880, 5.55, 2.25, 0.06, 0x64748b, '1Fリビング');
+makeFurniture(group1F, '⑦ 洗濯機', 630, 720, 1065, 0.25, 2.35, 0.06, 0xffffff, '脱衣室');
+makeFurniture(group1F, '⑧ テーブル', 1200, 900, 700, 2.85, 2.95, 0.06, 0xb48a60, 'ダイニング');
+
+// ==========================================
+// 2階（2F）
+// ==========================================
+// 2階床スラブ（吹抜部分を除いて配置）
+makeFloorZone(group2F, 0, 0, 5.45, D, Y2 - 0.04, 0xe8d9c0, '');
+makeFloorZone(group2F, 5.45, 0, 2.74, 4.10, Y2 - 0.04, 0xe8d9c0, '');
+// 2階部屋ゾーン
+makeFloorZone(group2F, 0.15, 0.15, 3.00, 2.65, Y2, 0xf1f5f9, 'WIC');
+makeFloorZone(group2F, 3.15, 0.15, 2.70, 3.10, Y2, 0xfef3c7, '洋室(2) 4.58帖');
+makeFloorZone(group2F, 5.85, 0.15, 2.15, 3.60, Y2, 0xede9fe, '書斎 1.88帖');
+makeFloorZone(group2F, 0.15, 2.95, 4.10, 3.30, Y2, 0xdbeafe, '主寝室 7.25帖');
+makeFloorZone(group2F, 0.15, 6.25, 3.70, 0.90, Y2, 0xcbd5e1, 'バルコニー');
+makeFloorZone(group2F, 4.25, 3.25, 1.55, 2.20, Y2, 0xe2e8f0, 'ホール');
+
+// 吹抜の表示（半透明枠）
+const voidMesh = new THREE.Mesh(
+  new THREE.BoxGeometry(2.55, 0.06, 2.95),
+  new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.18 })
+);
+voidMesh.position.set(toX(6.80), Y2, toZ(5.60));
+group2F.add(voidMesh);
+const voidLabel = makeLabel('吹抜', 'rgba(2,132,199,0.85)');
+voidLabel.position.set(toX(6.80), Y2 + 0.35, toZ(5.60));
+group2F.add(voidLabel);
+labelSprites.push(voidLabel);
+
+// 2階 外壁
+makeWall(group2F, 0, 0, W, t, H2, Y2, 0x3b3f46, true);            // 北
+makeWall(group2F, 0, D - t, W, t, H2, Y2, 0xb8b5ae, true);        // 南
+makeWall(group2F, 0, 0, t, D, H2, Y2, 0x3b3f46, true);            // 西
+makeWall(group2F, W - t, 0, t, D, H2, Y2, 0x3b3f46, true);        // 東
+
+// 2階 間仕切り壁
+makeWall(group2F, 3.15, 0.15, 0.12, 2.75, H2, Y2, 0xf8fafc);      // WIC/洋室2
+makeWall(group2F, 5.85, 0.15, 0.12, 3.20, H2, Y2, 0xf8fafc);      // 洋室2/書斎
+makeWall(group2F, 0.15, 2.90, 4.10, 0.12, H2, Y2, 0xf8fafc);      // 北/主寝室
+makeWall(group2F, 4.25, 2.90, 0.12, 3.30, H2, Y2, 0xf8fafc);      // 主寝室/ホール
+makeWall(group2F, 0.15, 6.20, 3.70, 0.12, H2, Y2, 0xf8fafc);      // バルコニー手前
+
+// 2階 家具・家電リスト（図面数値そのまま）
+makeFurniture(group2F, '⑧ ドレッサー', 1600, 400, 1430, 0.35, 3.15, Y2 + 0.04, 0xd4a373, '2F 主寝室');
+makeFurniture(group2F, '⑨ ベッド', 1400, 2110, 710, 2.15, 3.45, Y2 + 0.04, 0x60a5fa, '2F 主寝室');
+makeFurniture(group2F, '⑩ 棚', 800, 430, 1600, 3.40, 0.30, Y2 + 0.04, 0x94a3b8, '2F 洋室(2)');
+
+// === タップ・クリックで家具情報表示 ===
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const selectedEl = document.getElementById('selected');
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  pointer.x = (e.clientX / innerWidth) * 2 - 1;
+  pointer.y = -(e.clientY / innerHeight) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObjects(furnitureMeshes, false);
+  if (hits.length > 0 && hits[0].object.visible) {
+    const d = hits[0].object.userData;
+    selectedEl.innerHTML = `<strong>${d.name}</strong><br>${d.spec}${d.note ? ' / ' + d.note : ''}`;
+    selectedEl.style.display = 'block';
+  } else {
+    selectedEl.style.display = 'none';
+  }
+});
+
+// === UI コントロール ===
+let transparentWalls = false;
+let showLabels = true;
+
+function setActive(id) {
+  ['btn-all', 'btn-1f', 'btn-2f'].forEach(k =>
+    document.getElementById(k).classList.toggle('active', k === id)
+  );
+}
+
+document.getElementById('btn-all').onclick = () => {
+  setActive('btn-all');
+  group1F.visible = true;
+  group2F.visible = true;
+  controls.target.set(0, 1.8, 0);
+};
+document.getElementById('btn-1f').onclick = () => {
+  setActive('btn-1f');
+  group1F.visible = true;
+  group2F.visible = false;
+  controls.target.set(0, 0.8, 0);
+};
+document.getElementById('btn-2f').onclick = () => {
+  setActive('btn-2f');
+  group1F.visible = false;
+  group2F.visible = true;
+  controls.target.set(0, Y2 + 0.8, 0);
+};
+document.getElementById('btn-walls').onclick = (e) => {
+  transparentWalls = !transparentWalls;
+  e.target.classList.toggle('active', transparentWalls);
+  wallMeshes.forEach(m => {
+    m.material.opacity = transparentWalls ? 0.22 : 1.0;
+    m.material.depthWrite = !transparentWalls;
+  });
+};
+document.getElementById('btn-labels').onclick = (e) => {
+  showLabels = !showLabels;
+  e.target.classList.toggle('active', showLabels);
+  labelSprites.forEach(sp => sp.visible = showLabels);
+};
+
+document.getElementById('cam-iso').onclick = () => {
+  camera.position.set(11.5, 9.5, 13.5);
+  controls.target.set(0, 1.8, 0);
+};
+document.getElementById('cam-top').onclick = () => {
+  camera.position.set(0, 16, 0.01);
+  controls.target.set(0, 1.5, 0);
+};
+document.getElementById('cam-south').onclick = () => {
+  camera.position.set(0, 4.2, 14.5);
+  controls.target.set(0, 2.2, 0);
+};
+
+document.getElementById('btn-labels').classList.add('active');
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+(function loop() {
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
